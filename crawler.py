@@ -26,7 +26,8 @@ MATCH = {
 }
 EXCLUDE = {
     "泡麵": r"泡麵碗|泡麵鍋|泡麵機|碗公|餐具|收納|調理包|公仔|吊飾|湯碗|生麵條|拌麵醬|湯麵碗",
-    "飲料": r"飲料杯|飲料袋|飲料提袋|飲料架|飲料機|吸管|杯套|杯架|咖啡機|咖啡豆|咖啡粉|濾掛|膠囊|茶包|茶葉|茶壺|茶粉|茶磚|濃縮液|清潔|洗衣",
+    "飲料": r"飲料杯|飲料袋|飲料提袋|飲料架|飲料機|吸管|杯套|杯架|咖啡機|咖啡豆|咖啡粉|濾掛|膠囊|茶包|茶葉|茶壺|茶粉|茶磚|濃縮液|清潔|洗衣|"
+          r"提袋|手提包|背袋|水壺袋|保冰|保冷|保溫|冰包|冰桶|冰箱|冰[柜櫃]|冷藏箱|飲料[柜櫃桶罐夾壺筒車]|飲料瓶|飲柜|飲櫃|展示[柜櫃]|加熱[柜櫃]|奶茶桶|果汁桶|果汁罐|果汁壺|推車|餐車|果汁機|榨汁|冰沙機|封[口罐]機|洗瓶機|開瓶器|開酒器|瓶扣|噴嘴|握把|冷水壺|涼水壺|水壺|玻璃杯|水杯|啤酒杯|咖啡杯|可樂杯|調酒器|製冰|冰塊|收納|圍裙|椅子|托盤|勺|糖度計|菸灰缸|擺飾|手辦|高爾夫|球桿|果汁筆|筆芯|中性筆|軟糖|汽水糖|風味糖|口香糖|糖果|造型糖|嗶嗶糖|漱口水|膳食纖維|沖泡粉|沖泡飲|固體飲料|奶粉|粉末|支架|紙袋|打包|包裝袋|吐司|訂製|咖啡磚|DIY|禮盒",
 }
 BLOCKED = r"系統維護公告|access denied|verify you are human|確認您是人類|驗證您是人類|captcha|too many requests"
 
@@ -152,6 +153,10 @@ def image_url(value, base):
     return ""
 
 
+def name_matches(category, name):
+    return bool(re.search(MATCH[category], name, re.I)) and not re.search(EXCLUDE[category], name, re.I)
+
+
 def product_row(site, category, reference, page, listing_image, listing_title=""):
     item_id, url = reference
     meta = page["meta"]
@@ -168,7 +173,7 @@ def product_row(site, category, reference, page, listing_image, listing_title=""
     card = re.match(r"(.+?)\s*(?:NT\$|\$)\s*([\d,]+)", clean(listing_title)) if site == "愛買" else None
     if card and not re.search(MATCH[category], name, re.I):
         name = clean(card[1])
-    if not name or not re.search(MATCH[category], name, re.I) or re.search(EXCLUDE[category], name, re.I):
+    if not name or not name_matches(category, name):
         return None
     lines = [clean(line) for line in body.splitlines() if clean(line)]
     name_index = next((i for i, line in enumerate(lines) if line == name), None)
@@ -425,6 +430,7 @@ def csv_cell(value):
 
 def collect(transport, site, category, writer, output, args):
     count = 0
+    skipped = 0
     attempted = set()
     saved = set()
     for listing in listing_urls(site, category):
@@ -440,6 +446,10 @@ def collect(transport, site, category, writer, output, args):
             if url in attempted:
                 continue
             attempted.add(url)
+            # Rakuten listings carry full product names, so skip mismatches before loading pages.
+            if site == "樂天" and title and not name_matches(category, title):
+                skipped += 1
+                continue
             try:
                 page = transport.product(url)
                 row = product_row(site, category, reference, page, picture, title)
@@ -456,6 +466,8 @@ def collect(transport, site, category, writer, output, args):
                 count += 1
                 if count == args.limit:
                     return count
+    if skipped:
+        logging.info("[%s / %s] 依列表品名略過 %d 個商品。", site, category, skipped)
     if not attempted:
         logging.warning("[%s / %s] 找不到商品頁連結。", site, category)
     return count
