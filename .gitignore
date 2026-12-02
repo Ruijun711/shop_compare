@@ -5,3 +5,4 @@ __pycache__/
 .venv/
 output/clean/
 se-metadata.json
+output/shop.sqlite
