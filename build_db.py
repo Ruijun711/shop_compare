@@ -1,9 +1,9 @@
 """Build a local SQLite database from normalize.py output.
 
     python -X utf8 normalize.py
-    python -X utf8 build_db.py            寫入 output/shop.sqlite
+    python -X utf8 build_db.py            寫入 output/泡麵.sqlite、output/飲料.sqlite
 
-The database is rebuilt from scratch on every run. It is a local working copy,
+Each category gets its own database with the same schema, rebuilt from scratch on every run. It is a local working copy,
 not the shared project schema (db.py).
 """
 import argparse
@@ -85,7 +85,8 @@ def value(column, raw):
     return raw
 
 
-def build(source, target):
+def build(path, target):
+    """Load one category's cleaned CSV into a fresh database at target."""
     temp = target.with_suffix(".tmp")
     temp.unlink(missing_ok=True)
     connection = sqlite3.connect(temp)
@@ -94,19 +95,14 @@ def build(source, target):
         connection.executescript(SCHEMA)
         placeholders = ", ".join("?" for _ in COLUMNS)
         sql = f"INSERT OR IGNORE INTO offers ({', '.join(COLUMNS)}) VALUES ({placeholders})"
-        for category in CATEGORIES:
-            path = source / f"{category}.csv"
-            if not path.exists():
-                print(f"找不到 {path}，請先執行 normalize.py。")
-                continue
-            with path.open(encoding="utf-8-sig", newline="") as handle:
-                for row in csv.DictReader(handle):
-                    cursor = connection.execute(
-                        sql, [value(column, row.get(field)) for column, field in COLUMNS.items()])
-                    if cursor.rowcount:
-                        inserted += 1
-                    else:
-                        duplicates += 1
+        with path.open(encoding="utf-8-sig", newline="") as handle:
+            for row in csv.DictReader(handle):
+                cursor = connection.execute(
+                    sql, [value(column, row.get(field)) for column, field in COLUMNS.items()])
+                if cursor.rowcount:
+                    inserted += 1
+                else:
+                    duplicates += 1
         connection.commit()
         groups = connection.execute(
             "SELECT COUNT(DISTINCT group_key) FROM variant_comparison WHERE variant_count > 1").fetchone()[0]
@@ -127,13 +123,20 @@ def build(source, target):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="把 normalize.py 的輸出寫入本機 SQLite。")
     parser.add_argument("--src", type=Path, default=Path("output/clean"), help="清洗後 CSV 的目錄，預設 output/clean")
-    parser.add_argument("--db", type=Path, default=Path("output/shop.sqlite"), help="資料庫檔案，預設 output/shop.sqlite")
+    parser.add_argument("--out", type=Path, default=Path("output"), help="資料庫輸出目錄，預設 output")
     args = parser.parse_args(argv)
-    if not any((args.src / f"{c}.csv").exists() for c in CATEGORIES):
+    sources = [(args.src / f"{c}.csv", args.out / f"{c}.sqlite") for c in CATEGORIES]
+    if not any(path.exists() for path, _ in sources):
         print(f"{args.src} 裡沒有清洗後的 CSV，請先執行 normalize.py。")
         return 1
-    args.db.parent.mkdir(parents=True, exist_ok=True)
-    return build(args.src, args.db)
+    args.out.mkdir(parents=True, exist_ok=True)
+    status = 0
+    for path, target in sources:
+        if not path.exists():
+            print(f"找不到 {path}，略過。")
+            continue
+        status = build(path, target) or status
+    return status
 
 
 if __name__ == "__main__":
