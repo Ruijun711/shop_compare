@@ -8,6 +8,11 @@ CATEGORY_URLS = {
     '飲料': (),
 }
 USES_SELENIUM = False
+# Listing JSON carries rakutenCategoryNamePath; keep only items under these prefixes.
+# 瓶裝飲料 holds ready-to-drink items; tea leaves, powders and coffee beans sit elsewhere.
+CATEGORY_PATHS = {
+    '飲料': (('水與飲料_2096', '瓶裝飲料_2097'),),
+}
 
 
 if __name__ == "__main__":

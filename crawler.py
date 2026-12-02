@@ -27,7 +27,7 @@ MATCH = {
 EXCLUDE = {
     "泡麵": r"泡麵碗|泡麵鍋|泡麵機|碗公|餐具|收納|調理包|公仔|吊飾|湯碗|生麵條|拌麵醬|湯麵碗",
     "飲料": r"飲料杯|飲料袋|飲料提袋|飲料架|飲料機|吸管|杯套|杯架|咖啡機|咖啡豆|咖啡粉|濾掛|膠囊|茶包|茶葉|茶壺|茶粉|茶磚|濃縮液|清潔|洗衣|"
-          r"提袋|手提包|背袋|水壺袋|保冰|保冷|保溫|冰包|冰桶|冰箱|冰[柜櫃]|冷藏箱|飲料[柜櫃桶罐夾壺筒車]|飲料瓶|飲柜|飲櫃|展示[柜櫃]|加熱[柜櫃]|奶茶桶|果汁桶|果汁罐|果汁壺|推車|餐車|果汁機|榨汁|冰沙機|封[口罐]機|洗瓶機|開瓶器|開酒器|瓶扣|噴嘴|握把|冷水壺|涼水壺|水壺|玻璃杯|水杯|啤酒杯|咖啡杯|可樂杯|調酒器|製冰|冰塊|收納|圍裙|椅子|托盤|勺|糖度計|菸灰缸|擺飾|手辦|高爾夫|球桿|果汁筆|筆芯|中性筆|軟糖|汽水糖|風味糖|口香糖|糖果|造型糖|嗶嗶糖|漱口水|膳食纖維|沖泡粉|沖泡飲|固體飲料|奶粉|粉末|支架|紙袋|打包|包裝袋|吐司|訂製|咖啡磚|DIY|禮盒",
+          r"提袋|手提包|背袋|水壺袋|保冰|保冷|保溫|冰包|冰桶|冰箱|冰[柜櫃]|冷藏箱|飲料[柜櫃桶罐夾壺筒車]|飲料瓶|飲柜|飲櫃|展示[柜櫃]|加熱[柜櫃]|奶茶桶|果汁桶|果汁罐|果汁壺|推車|餐車|果汁機|榨汁|冰沙機|封[口罐]機|洗瓶機|開瓶器|開酒器|瓶扣|噴嘴|握把|冷水壺|涼水壺|水壺|玻璃杯|水杯|啤酒杯|咖啡杯|可樂杯|調酒器|製冰|冰塊|收納|圍裙|椅子|托盤|勺|糖度計|菸灰缸|擺飾|手辦|高爾夫|球桿|果汁筆|筆芯|中性筆|軟糖|汽水糖|風味糖|口香糖|糖果|造型糖|嗶嗶糖|漱口水|膳食纖維|沖泡粉|沖泡飲|固體飲料|奶粉|粉末|支架|紙袋|打包|包裝袋|吐司|訂製|咖啡磚|DIY|禮盒|封口片|刻度杯|仿真|食物模型|濃縮果汁|調味醬",
 }
 BLOCKED = r"系統維護公告|access denied|verify you are human|確認您是人類|驗證您是人類|captcha|too many requests"
 
@@ -129,7 +129,7 @@ def strikethrough_price(offers):
 
 
 def embedded_items(soup):
-    """Yield (url, title, image) from search results embedded as JSON (Rakuten)."""
+    """Yield (url, title, image, category path) from search results embedded as JSON (Rakuten)."""
     for script in soup.select('script[type="application/json"]'):
         try:
             value = json.loads(script.string or "")
@@ -137,7 +137,9 @@ def embedded_items(soup):
                 value = value[key]
             for item in value:
                 if item.get("itemUrl"):
-                    yield item["itemUrl"], item.get("itemName") or "", item.get("itemImageUrl") or ""
+                    path = item.get("rakutenCategoryNamePath")
+                    yield (item["itemUrl"], item.get("itemName") or "", item.get("itemImageUrl") or "",
+                           tuple(path) if isinstance(path, list) else None)
         except (AttributeError, KeyError, TypeError, ValueError):
             continue
 
@@ -155,6 +157,14 @@ def image_url(value, base):
 
 def name_matches(category, name):
     return bool(re.search(MATCH[category], name, re.I)) and not re.search(EXCLUDE[category], name, re.I)
+
+
+def category_matches(site, category, path):
+    """Check a listing's category path against the platform's CATEGORY_PATHS; unknown paths pass."""
+    prefixes = getattr(SITES[site], "CATEGORY_PATHS", {}).get(category)
+    if not prefixes or path is None:
+        return True
+    return any(path[:len(prefix)] == tuple(prefix) for prefix in prefixes)
 
 
 def product_row(site, category, reference, page, listing_image, listing_title=""):
@@ -316,7 +326,7 @@ class SeleniumTransport:
     def listing(self, url, site, limit, pages):
         try:
             open_page(self.driver, url, self.delay)
-            return candidates(self.driver, site, limit, pages, self.delay)
+            return [(*entry, None) for entry in candidates(self.driver, site, limit, pages, self.delay)]
         except self.error as exc:
             raise PageReadError(str(exc)) from exc
 
@@ -373,19 +383,26 @@ class HttpTransport:
                 break
             visited.add(url)
             soup, base = self.fetch(url)
+            embedded = []
+            paths = {}
+            for link, title, picture, path in embedded_items(soup):
+                reference = product_ref(site, urljoin(base, link), title, picture)
+                if reference:
+                    embedded.append((reference, picture, title))
+                    paths.setdefault(reference[1], path)
             for link in soup.select("a[href]"):
                 image = link.find("img")
                 picture = (image.get("data-src") or image.get("src") or "") if image else ""
                 title = link.get_text(" ", strip=True) or link.get("title", "") or (image.get("alt", "") if image else "")
                 reference = product_ref(site, urljoin(base, link["href"]), title, picture)
                 if reference:
-                    found.setdefault(reference[1], (reference, image_url(picture, base), title))
+                    found.setdefault(reference[1], (reference, image_url(picture, base), title,
+                                                    paths.get(reference[1])))
                 if len(found) >= limit:
                     return list(found.values())
-            for link, title, picture in embedded_items(soup):
-                reference = product_ref(site, urljoin(base, link), title, picture)
-                if reference:
-                    found.setdefault(reference[1], (reference, image_url(picture, base), title))
+            for reference, picture, title in embedded:
+                found.setdefault(reference[1], (reference, image_url(picture, base), title,
+                                                paths.get(reference[1])))
                 if len(found) >= limit:
                     return list(found.values())
             next_page = soup.select_one("link[rel=next][href], a[rel=next][href], a[aria-label='下一頁'][href]")
@@ -431,6 +448,7 @@ def csv_cell(value):
 def collect(transport, site, category, writer, output, args):
     count = 0
     skipped = 0
+    off_category = 0
     attempted = set()
     saved = set()
     for listing in listing_urls(site, category):
@@ -441,11 +459,14 @@ def collect(transport, site, category, writer, output, args):
             logging.warning("列表讀取失敗 · %s", str(exc).splitlines()[0])
             continue
         logging.info("[%s / %s] 找到 %d 個候選商品連結。", site, category, len(links))
-        for reference, picture, title in links:
+        for reference, picture, title, path in links:
             item_id, url = reference
             if url in attempted:
                 continue
             attempted.add(url)
+            if not category_matches(site, category, path):
+                off_category += 1
+                continue
             # Rakuten listings carry full product names, so skip mismatches before loading pages.
             if site == "樂天" and title and not name_matches(category, title):
                 skipped += 1
@@ -465,7 +486,11 @@ def collect(transport, site, category, writer, output, args):
                 output.flush()
                 count += 1
                 if count == args.limit:
-                    return count
+                    break
+        if count == args.limit:
+            break
+    if off_category:
+        logging.info("[%s / %s] 依平台分類略過 %d 個商品。", site, category, off_category)
     if skipped:
         logging.info("[%s / %s] 依列表品名略過 %d 個商品。", site, category, skipped)
     if not attempted:
