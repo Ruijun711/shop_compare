@@ -11,9 +11,9 @@ python -X utf8 crawler.py --out output_new
 
 平常也可以直接執行 `python crawler.py`，預設將結果存到 `output`。採集中先寫入 `.csv.part`，結束時有新商品才取代同名 CSV，0 筆時保留舊檔。使用不同目錄可保留舊結果。
 
-- momo 使用 Selenium，預設開啟 Edge，可用 `--browser chrome` 改用 Chrome。第一次執行時，Selenium 可能需要下載相符的瀏覽器驅動。
+- momo 與全聯小時達使用 Selenium，預設開啟 Edge，可用 `--browser chrome` 改用 Chrome。第一次執行時，Selenium 可能需要下載相符的瀏覽器驅動。
 - 全聯、愛買、家樂福、PChome、樂天使用 HTTP 連線重用與 HTML 解析。HTTP 模式可讀取伺服器直接傳回的 HTML 與商品中繼資料。若網站只在執行 JavaScript 後才顯示商品，該搜尋入口可能回傳 0 筆。終端機會顯示候選連結與寫入筆數。
-- 六個平台的搜尋和商品網址規則分別維護在 `platforms/`。全聯使用全電商（`pxbox.es.pxmart.com.tw`），只讀取分類頁，每個分類頁的 HTML 只提供前 20 筆，泡麵可能不足 100 筆。愛買使用愛買官網連結的樂天直營店，樂天市場結果排除該店。家樂福使用轉址後的萬家福線上購物。
+- 七個平台的搜尋和商品網址規則分別維護在 `platforms/`。全聯使用全電商（`pxbox.es.pxmart.com.tw`），只讀取分類頁，每個分類頁的 HTML 只提供前 20 筆，泡麵可能不足 100 筆。全聯小時達（`shop.pxgo.com.tw`）另列為「全聯小時達」平台，以 Selenium 讀取搜尋頁，搜尋網址尚待實際執行確認。愛買使用愛買官網連結的樂天直營店，樂天市場結果排除該店。家樂福使用轉址後的萬家福線上購物。
 - 每個平台、每個品項各最多 100 筆。程式依商品名稱篩選並去重。飲料以可直接飲用的商品為主。
 - 輸出 `泡麵.csv` 和 `飲料.csv`，採用 UTF-8 BOM。金額為新臺幣，商品圖片存網址，採樣時間使用 UTC。頁面未提供的資料留空。
 - 網站顯示維護或存取受限時，程式會在終端機回報，並處理其餘平台。按 Ctrl+C 可停止，已寫入的資料會保留，並取代同名的舊 CSV。
@@ -25,7 +25,7 @@ python -X utf8 crawler.py --platform 愛買 --limit 3 --out amart_preview
 python -X utf8 crawler.py --platform momo --limit 3 --out momo_preview
 ```
 
-家樂福、momo、PChome、全聯與樂天也可以直接執行各自的檔案。預設將 CSV 寫入 `output/<平台檔名>`，全聯寫入 `output/pxmart_pxbox`，可用 `--out` 指定其他目錄。
+家樂福、momo、PChome、全聯、全聯小時達與樂天也可以直接執行各自的檔案。預設將 CSV 寫入 `output/<平台檔名>`，全聯寫入 `output/pxmart_pxbox`，全聯小時達寫入 `output/pxmart_pxgo`，可用 `--out` 指定其他目錄。
 
 ```powershell
 python -X utf8 platforms/pchome.py --category 飲料 --limit 3
@@ -42,7 +42,7 @@ flowchart TD
     CONF["platforms/*.py：網址規則"] --> COLLECT
     COLLECT --> URLS["listing_urls：產生分類頁與搜尋頁網址"]
     URLS --> T{"USES_SELENIUM"}
-    T -->|True：momo| S["SeleniumTransport"]
+    T -->|True：momo、全聯小時達| S["SeleniumTransport"]
     T -->|False：其餘五個平台| H["HttpTransport"]
     S --> ROW["product_row：解析、篩選、整理欄位"]
     H --> ROW
@@ -57,6 +57,7 @@ shop/
 ├─ platforms/
 │  ├─ _cli.py          單一平台執行入口，輸出到 output/<平台檔名>
 │  ├─ pxmart.py        全聯（輸出到 output/pxmart_pxbox/）
+│  ├─ pxgo.py          全聯小時達（Selenium，輸出到 output/pxmart_pxgo/）
 │  ├─ amart.py         愛買（自帶入口，直接執行時輸出到 output/amart_retry/）
 │  ├─ momo.py          momo
 │  ├─ carrefour.py     家樂福
@@ -112,6 +113,18 @@ shop/
 `品項`、`平台`、`商品編號`、`品名`、`售價`、`原價`、`供貨`、`運費說明`、`採樣時間(UTC)`、`網址`、`商品圖片`
 
 `csv_cell` 會在以 `=`、`+`、`-`、`@` 開頭的內容前加上單引號，避免試算表當成公式執行。
+
+### 商品條碼查詢
+
+CSV 的「商品編號」來自平台 SKU、貨號或商品網址。若要用商品條碼（GTIN、EAN 或 UPC）做跨平台比價，可透過以下來源查找或核對。
+
+| 網站 | 用法 |
+| --- | --- |
+| [Open Food Facts](https://world.openfoodfacts.org/) | 用品牌和品名搜尋食品，再到商品頁查看條碼。資料由社群維護，台灣商品可能查不到。 |
+| [GS1 Taiwan 台灣產品電子目錄](https://www.gs1tw.org/twct/web/tdsn.jsp?menuactive=1) | 查詢台灣商品的品名與 GTIN 等資料。查詢入口需要登入。 |
+| [Verified by GS1](https://www2.gs1.org/services/verified-by-gs1) | 輸入已知條碼，查詢登記公司。有收錄時也能核對商品資訊。 |
+
+比對時請核對品牌、口味、容量和包裝數量。同款泡麵的單碗與整箱要分開核對。查不到條碼時，可查看商品包裝背面照片上的條碼數字。無法確認時留空。
 
 ### 錯誤處理
 

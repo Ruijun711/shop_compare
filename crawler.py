@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 
-from platforms import amart, carrefour, momo, pchome, pxmart, rakuten
+from platforms import amart, carrefour, momo, pchome, pxgo, pxmart, rakuten
 
 FIELDS = ("品項", "平台", "商品編號", "品名", "售價", "原價", "供貨",
           "運費說明", "採樣時間(UTC)", "網址", "商品圖片")
@@ -19,7 +19,7 @@ TERMS = {
     "飲料": ("飲料", "汽水", "果汁", "奶茶", "茶飲", "運動飲料", "氣泡水", "咖啡飲料"),
 }
 
-SITES = {site.NAME: site for site in (pxmart, amart, momo, carrefour, pchome, rakuten)}
+SITES = {site.NAME: site for site in (pxmart, pxgo, amart, momo, carrefour, pchome, rakuten)}
 MATCH = {
     "泡麵": r"泡麵|即食麵|速食麵|杯[麵面]|桶麵|袋麵|包麵|碗麵|拉麵|炸醬麵|滿漢大餐|來一客|雞汁麵|牛肉麵|肉燥麵|肉骨茶麵|合味道|阿[QＱ]|味味[ＡA]|一度贊|大補帖|花雕雞麵|麻油雞麵|日清|農心|三養|出前一丁|統一麵|拌麵|湯麵",
     "飲料": r"飲[料品]|汽水|氣泡|礦泉水|純水|果汁|蔬果汁|可樂|雪碧|米漿|果醋|黑麥汁|舒跑|寶礦力|奶茶|鮮乳|豆漿|保久乳|椰子水|咖啡|[紅綠青烏龍麥]茶|茶飲|茶裏王|純喫茶|十六茶|黑松沙士",
@@ -511,7 +511,7 @@ def publish(part, path, header_size):
 
 
 def main(argv=None, *, platform=None):
-    parser = argparse.ArgumentParser(description="採集泡麵與飲料，momo 使用 Selenium，其餘平台使用 HTTP。")
+    parser = argparse.ArgumentParser(description="採集泡麵與飲料，momo 與全聯小時達使用 Selenium，其餘平台使用 HTTP。")
     if platform is None:
         parser.add_argument("--platform", choices=SITES, action="append", help="指定平台，可重複。預設全部。")
     parser.add_argument("--category", choices=TERMS, help="指定品項，預設兩種都抓。")
