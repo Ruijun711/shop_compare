@@ -7,8 +7,8 @@ PRODUCT_QUERY = None
 # 把網址列的網址貼回來，關鍵字的位置換成 {q}。
 SEARCH_URL = 'https://shop.pxgo.com.tw/hourArrive/search?keyword={q}'
 CATEGORY_URLS = {
-    '泡麵': (),
-    '飲料': (),
+    '泡麵': ('https://shop.pxgo.com.tw/hourArrive/category/87176-790001',),
+    '飲料': ('https://shop.pxgo.com.tw/hourArrive/category/87129-797001',),
 }
 USES_SELENIUM = True
 
