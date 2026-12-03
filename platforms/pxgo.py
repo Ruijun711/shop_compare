@@ -8,7 +8,15 @@ PRODUCT_QUERY = None
 SEARCH_URL = 'https://shop.pxgo.com.tw/hourArrive/search?keyword={q}'
 CATEGORY_URLS = {
     '泡麵': ('https://shop.pxgo.com.tw/hourArrive/category/87176-790001',),
-    '飲料': ('https://shop.pxgo.com.tw/hourArrive/category/87129-797001',),
+    '飲料': (
+        'https://shop.pxgo.com.tw/hourArrive/category/87129-797001',  # 冷藏咖啡／茶
+        'https://shop.pxgo.com.tw/hourArrive/category/87130-797002',  # 冷藏果汁
+        'https://shop.pxgo.com.tw/hourArrive/category/87192-305001',  # 水氣泡水
+        'https://shop.pxgo.com.tw/hourArrive/category/87199-581002',  # 常溫乳品
+        'https://shop.pxgo.com.tw/hourArrive/category/87194-307001',  # 常溫茶
+        'https://shop.pxgo.com.tw/hourArrive/category/87202-798001',  # 提神碳酸
+        'https://shop.pxgo.com.tw/hourArrive/category/87201-799003',  # 運動乳酸
+    ),
 }
 USES_SELENIUM = True
 

@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
@@ -231,12 +232,45 @@ def product_row(site, category, reference, page, listing_image, listing_title=""
     )))
 
 
-def listing_urls(site, category):
+def listing_urls(site, category, products=None):
+    """Yield (listing URL, product keyword). Keyword is None in the default mode."""
     config = SITES[site]
-    yield from config.CATEGORY_URLS[category]
+    if products is not None:
+        if config.SEARCH_URL:
+            for term in products.get(category, ()):
+                yield config.SEARCH_URL.format(q=quote(term)), term
+        return
+    for url in config.CATEGORY_URLS[category]:
+        yield url, None
     if config.SEARCH_URL:
         for term in TERMS[category]:
-            yield config.SEARCH_URL.format(q=quote(term))
+            yield config.SEARCH_URL.format(q=quote(term)), None
+
+
+def compact(text):
+    """Lower-case text without spaces or punctuation, for keyword matching."""
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text)).lower()
+
+
+def read_products(path):
+    """Read a product list: '# 泡麵' / '# 飲料' headers, then one search keyword per line.
+
+    Other lines starting with # are comments."""
+    products, category = {}, None
+    for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            if line.lstrip("#").strip() in TERMS:
+                category = line.lstrip("#").strip()
+                products.setdefault(category, [])
+            continue
+        elif category is None:
+            raise ValueError(f"{path}:{number} 第一個商品前要先寫品項，例如「# 泡麵」")
+        elif line not in products[category]:
+            products[category].append(line)
+    return products
 
 
 def open_page(driver, url, delay):
@@ -257,15 +291,32 @@ def candidates(driver, site, limit, pages, delay):
     from selenium.webdriver.common.by import By
 
     seen = {}
+    scroll_listing = site == pxgo.NAME
     for page_index in range(pages):
         previous_count = len(seen)
-        for _ in range(14):
+        previous_bottom = None
+        for _ in range(80 if scroll_listing else 14):
             for url, title, image in driver.execute_script(LINKS_JS):
                 reference = product_ref(site, url, title, image)
                 if reference:
                     seen.setdefault(reference[1], (reference, image, title))
             if len(seen) >= limit:
                 return list(seen.values())[:limit]
+            if scroll_listing:
+                bottom_height = driver.execute_script("""
+                    let panel = document.querySelector('a[href*="/hourArrive/goods/"]')
+                        ?.closest('.overflow-auto');
+                    panel ??= document.scrollingElement;
+                    panel.scrollTop += Math.max(300, panel.clientHeight * .8);
+                    return panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 5
+                        ? panel.scrollHeight : null;
+                """)
+                bottom = (bottom_height, len(seen)) if bottom_height is not None else None
+                if bottom is not None and bottom == previous_bottom:
+                    break
+                previous_bottom = bottom
+                time.sleep(max(delay, 2.0) if bottom is not None else min(delay, 1.0))
+                continue
             at_bottom = driver.execute_script(
                 "window.scrollBy(0, Math.max(600, innerHeight * .8));"
                 "return scrollY + innerHeight >= document.documentElement.scrollHeight - 5;"
@@ -449,46 +500,65 @@ def collect(transport, site, category, writer, output, args):
     count = 0
     skipped = 0
     off_category = 0
+    unmatched = 0
     attempted = set()
+    loaded = {}   # url -> row, so a page found again under another keyword is not fetched twice
     saved = set()
-    for listing in listing_urls(site, category):
-        logging.info("[%s / %s] %s", site, category, listing)
+    if args.products is not None and not SITES[site].SEARCH_URL:
+        logging.warning("[%s / %s] 沒有搜尋網址，商品清單模式略過此平台。", site, category)
+        return 0
+    for listing, keyword in listing_urls(site, category, args.products):
+        limit = args.per_product if keyword else args.limit
+        found = 0   # rows saved from this listing in product mode
+        logging.info("[%s / %s] %s%s", site, category, listing, f"（{keyword}）" if keyword else "")
         try:
-            links = transport.listing(listing, site, max(36, args.limit * 3), args.pages)
+            links = transport.listing(listing, site, max(36, limit * 3), args.pages)
         except PageReadError as exc:
             logging.warning("列表讀取失敗 · %s", str(exc).splitlines()[0])
             continue
         logging.info("[%s / %s] 找到 %d 個候選商品連結。", site, category, len(links))
         for reference, picture, title, path in links:
             item_id, url = reference
-            if url in attempted:
+            if url in attempted and url not in loaded:
                 continue
             attempted.add(url)
-            if not category_matches(site, category, path):
-                off_category += 1
-                continue
-            # Rakuten listings carry full product names, so skip mismatches before loading pages.
-            if site == "樂天" and title and not name_matches(category, title):
-                skipped += 1
-                continue
-            try:
-                page = transport.product(url)
-                row = product_row(site, category, reference, page, picture, title)
-            except PageReadError as exc:
-                logging.warning("商品讀取失敗 · %s · %s", url, str(exc).splitlines()[0])
-                continue
-            if row:
-                key = row["商品編號"] if site != "樂天" and row["商品編號"] else url
-                if key in saved:
+            if url not in loaded:
+                if not category_matches(site, category, path):
+                    off_category += 1
                     continue
-                saved.add(key)
-                writer.writerow({field: csv_cell(value) for field, value in row.items()})
-                output.flush()
-                count += 1
-                if count == args.limit:
-                    break
-        if count == args.limit:
+                # Rakuten listings carry full product names, so skip mismatches before loading pages.
+                if site == "樂天" and title and not name_matches(category, title):
+                    skipped += 1
+                    continue
+                try:
+                    page = transport.product(url)
+                    loaded[url] = product_row(site, category, reference, page, picture, title)
+                except PageReadError as exc:
+                    logging.warning("商品讀取失敗 · %s · %s", url, str(exc).splitlines()[0])
+                    continue
+            row = loaded[url]
+            if not row:
+                continue
+            # Search results include ads and related items; keep only names containing the keyword.
+            if keyword and compact(keyword) not in compact(row["品名"]):
+                unmatched += 1
+                continue
+            key = row["商品編號"] if site != "樂天" and row["商品編號"] else url
+            if key in saved:
+                continue
+            saved.add(key)
+            writer.writerow({field: csv_cell(value) for field, value in row.items()})
+            output.flush()
+            count += 1
+            found += 1
+            if keyword and found == limit:
+                break
+            if not keyword and count == args.limit:
+                break
+        if args.products is None and count == args.limit:
             break
+    if unmatched:
+        logging.info("[%s / %s] 品名不含搜尋商品名，略過 %d 個。", site, category, unmatched)
     if off_category:
         logging.info("[%s / %s] 依平台分類略過 %d 個商品。", site, category, off_category)
     if skipped:
@@ -521,10 +591,21 @@ def main(argv=None, *, platform=None):
     parser.add_argument("--delay", type=float, default=None, help="指定查詢間隔秒數，預設 HTTP 0.5、Selenium 2。")
     parser.add_argument("--browser", choices=("chrome", "edge"), default="edge")
     parser.add_argument("--out", type=Path, default=Path("output"))
+    parser.add_argument("--products", type=Path, metavar="清單檔",
+                        help="商品清單模式：用清單裡的商品名稱搜尋，結果寫到 output/products/，不影響原本的 CSV。")
+    parser.add_argument("--per-product", type=int, default=15, choices=range(1, 51), metavar="1–50",
+                        help="商品清單模式下，每個商品名稱最多收幾筆，預設 15。")
     args = parser.parse_args(argv)
     if args.pages < 1 or (args.delay is not None and not 0.5 <= args.delay <= 60):
         parser.error("--pages 須為正數，--delay 須介於 0.5 和 60。")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    if args.products is not None:
+        try:
+            args.products = read_products(args.products)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        # Keep product-list results apart: output/products/ (all platforms) or output/products/<platform>/.
+        args.out = (args.out.parent / "products" / args.out.name) if platform is not None else args.out / "products"
     args.out.mkdir(parents=True, exist_ok=True)
     platforms = [platform] if platform is not None else list(dict.fromkeys(args.platform or SITES))
     completed = False

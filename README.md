@@ -13,7 +13,7 @@ python -X utf8 crawler.py --out output_new
 
 - momo 與全聯小時達使用 Selenium，預設開啟 Edge，可用 `--browser chrome` 改用 Chrome。第一次執行時，Selenium 可能需要下載相符的瀏覽器驅動。
 - 全聯、愛買、家樂福、PChome、樂天使用 HTTP 連線重用與 HTML 解析。HTTP 模式可讀取伺服器直接傳回的 HTML 與商品中繼資料。若網站只在執行 JavaScript 後才顯示商品，該搜尋入口可能回傳 0 筆。終端機會顯示候選連結與寫入筆數。
-- 七個平台的搜尋和商品網址規則分別維護在 `platforms/`。全聯使用全電商（`pxbox.es.pxmart.com.tw`），只讀取分類頁，每個分類頁的 HTML 只提供前 20 筆，泡麵可能不足 100 筆。全聯小時達（`shop.pxgo.com.tw`）另列為「全聯小時達」平台，以 Selenium 讀取搜尋頁，搜尋網址尚待實際執行確認。愛買使用愛買官網連結的樂天直營店，樂天市場結果排除該店。家樂福使用轉址後的萬家福線上購物。
+- 七個平台的搜尋和商品網址規則分別維護在 `platforms/`。全聯使用全電商（`pxbox.es.pxmart.com.tw`），只讀取分類頁，每個分類頁的 HTML 只提供前 20 筆，泡麵可能不足 100 筆。全聯小時達（`shop.pxgo.com.tw`）以 Selenium 先掃分類頁，再用關鍵字補充。爬蟲會捲動商品列表本身，並在頁底等待更多商品。愛買使用愛買官網連結的樂天直營店，樂天市場結果排除該店。家樂福使用轉址後的萬家福線上購物。
 - 每個平台、每個品項各最多 100 筆。程式依商品名稱篩選並去重。飲料以可直接飲用的商品為主。
 - 輸出 `泡麵.csv` 和 `飲料.csv`，採用 UTF-8 BOM。金額為新臺幣，商品圖片存網址，採樣時間使用 UTC。頁面未提供的資料留空。
 - 網站顯示維護或存取受限時，程式會在終端機回報，並處理其餘平台。按 Ctrl+C 可停止，已寫入的資料會保留，並取代同名的舊 CSV。
@@ -30,6 +30,35 @@ python -X utf8 crawler.py --platform momo --limit 3 --out momo_preview
 ```powershell
 python -X utf8 platforms/pchome.py --category 飲料 --limit 3
 ```
+
+## 指定商品採集
+
+用 `products.txt` 列出希望跨平台比較的商品。檔案用 `# 泡麵` 和 `# 飲料` 分類，每行一個搜尋名稱。下例用 PChome 示範，每個搜尋名稱最多保留 15 筆。
+
+```powershell
+python -X utf8 platforms/pchome.py --products products.txt --per-product 15
+```
+
+品名比對會忽略空白和標點，再套用品項的篩選規則。沒有搜尋入口的愛買和全聯全電商會略過。直接執行 `crawler.py --products products.txt` 時，清單結果預設寫到 `output/products/`。由平台腳本執行時，寫到 `output/products/<平台目錄>/`。
+
+## 清洗與 SQLite
+
+```powershell
+python -X utf8 normalize.py --check
+python -X utf8 normalize.py
+python -X utf8 build_db.py
+```
+
+`normalize.py` 讀取設定的各平台目錄和清單採集目錄，把結果合併成 `output/clean/泡麵.csv`、`output/clean/飲料.csv`。同平台同網址保留最先讀到的資料。一般平台目錄先於清單目錄。可用 `--max-age 48` 把超過 48 小時的報價標為不可比價。
+
+`build_db.py` 從清洗後 CSV 重建 `output/泡麵.sqlite` 和 `output/飲料.sqlite`。每個資料庫的 `offers` 存放報價與不可比原因，`variant_comparison` 從有分組鍵的可比價報價中，取同組同規格的最低售價。更新採集資料或清洗規則後，先重跑清洗，再重建 SQLite。
+
+| 品項 | SQLite 單價欄位 | 比價規則 |
+| --- | --- | --- |
+| 泡麵 | `price_per_pack` | 每份 5–150 元。三口味組且份數為 3 時，上限為每份 250 元。碗、桶、杯為同一類，包、份為同一類，包裝未辨識時歸入份 |
+| 飲料 | `price_per_100` | 每 100 ml 或 100 g 為 1–100 元，容量或重量須可解析 |
+
+泡麵 SQLite 保留最小單位及克數文字。多款共用報價的商品會記錄原因，個別款式須有對應的報價才可單獨比較。最新筆數與待處理事項見 [PROGRESS.md](PROGRESS.md)。
 
 ## 設計架構
 
@@ -54,6 +83,9 @@ flowchart TD
 ```text
 shop/
 ├─ crawler.py          共用流程、兩種 Transport、解析與 CSV 輸出
+├─ products.txt        指定商品搜尋清單
+├─ normalize.py        合併原始與清單採集結果，清洗並計算單價
+├─ build_db.py         從清洗後 CSV 重建 SQLite
 ├─ platforms/
 │  ├─ _cli.py          單一平台執行入口，輸出到 output/<平台檔名>
 │  ├─ pxmart.py        全聯（輸出到 output/pxmart_pxbox/）

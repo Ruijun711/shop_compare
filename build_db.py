@@ -3,7 +3,7 @@
     python -X utf8 normalize.py
     python -X utf8 build_db.py            寫入 output/泡麵.sqlite、output/飲料.sqlite
 
-Each category gets its own database with the same schema, rebuilt from scratch on every run. It is a local working copy,
+Each category gets its own database with its applicable unit price, rebuilt from scratch on every run. It is a local working copy,
 not the shared project schema (db.py).
 """
 import argparse
@@ -14,6 +14,8 @@ import sys
 from pathlib import Path
 
 CATEGORIES = ("泡麵", "飲料")
+UNIT_PRICE_COLUMNS = {"泡麵": "price_per_pack", "飲料": "price_per_100"}
+UNIT_PRICE_FIELDS = {"price_per_pack": "每包單價", "price_per_100": "每100單價"}
 
 SCHEMA = """
 CREATE TABLE offers (
@@ -33,16 +35,18 @@ CREATE TABLE offers (
     unit           TEXT CHECK (unit IN ('g', 'ml')),
     pack_count     REAL,
     total_size     REAL,
-    price_per_100  REAL,
+    {unit_price}   REAL,
+{noodle_definitions}
     group_key      TEXT,
     comparable     INTEGER NOT NULL CHECK (comparable IN (0, 1)),
+    reason         TEXT,
     parse_status   TEXT NOT NULL,
     PRIMARY KEY (platform, url)
 );
 CREATE INDEX offers_group ON offers (group_key);
 
 -- Cheapest comparable offer for each spec (unit size x pack count) of each group,
--- ordered by price per 100 ml/g within the group.
+-- ordered within the group by price per pack (泡麵) or per 100 ml/g (飲料).
 CREATE VIEW variant_comparison AS
 WITH ranked AS (
     SELECT *,
@@ -53,12 +57,12 @@ WITH ranked AS (
     FROM offers
     WHERE comparable = 1 AND group_key IS NOT NULL
 )
-SELECT category, group_key, brand, unit, unit_size, pack_count, total_size,
-       price AS lowest_price, price_per_100, platform, name, url, sampled_at,
+SELECT category, group_key, brand, {noodle_projection}unit, unit_size, pack_count, total_size,
+       price AS lowest_price, {unit_price}, platform, name, url, sampled_at,
        COUNT(*) OVER (PARTITION BY group_key) AS variant_count
 FROM ranked
 WHERE spec_rank = 1
-ORDER BY group_key, price_per_100;
+ORDER BY group_key, {unit_price};
 """
 
 COLUMNS = {
@@ -66,9 +70,9 @@ COLUMNS = {
     "price": "售價", "original_price": "原價", "availability": "供貨", "shipping": "運費說明",
     "sampled_at": "採樣時間(UTC)", "url": "網址", "image": "商品圖片", "brand": "品牌",
     "unit_size": "單位規格", "unit": "規格單位", "pack_count": "入數", "total_size": "總量",
-    "price_per_100": "每100單價", "group_key": "分組鍵", "comparable": "可比價", "parse_status": "解析狀態",
+    "group_key": "分組鍵", "comparable": "可比價", "reason": "不可比原因", "parse_status": "解析狀態",
 }
-NUMERIC = {"price", "original_price", "unit_size", "pack_count", "total_size", "price_per_100"}
+NUMERIC = {"price", "original_price", "unit_size", "pack_count", "total_size", "price_per_100", "price_per_pack"}
 
 
 def value(column, raw):
@@ -85,20 +89,28 @@ def value(column, raw):
     return raw
 
 
-def build(path, target):
+def build(path, target, category):
     """Load one category's cleaned CSV into a fresh database at target."""
     temp = target.with_suffix(".tmp")
     temp.unlink(missing_ok=True)
     connection = sqlite3.connect(temp)
     inserted = duplicates = 0
     try:
-        connection.executescript(SCHEMA)
-        placeholders = ", ".join("?" for _ in COLUMNS)
-        sql = f"INSERT OR IGNORE INTO offers ({', '.join(COLUMNS)}) VALUES ({placeholders})"
+        unit_price = UNIT_PRICE_COLUMNS[category]
+        columns = {**COLUMNS, unit_price: UNIT_PRICE_FIELDS[unit_price]}
+        noodle_columns = {"serving_unit": "最小單位", "grams": "克數"} if category == "泡麵" else {}
+        columns.update(noodle_columns)
+        connection.executescript(SCHEMA.format(
+            unit_price=unit_price,
+            noodle_definitions="\n".join(f"    {column} TEXT," for column in noodle_columns),
+            noodle_projection="".join(f"{column}, " for column in noodle_columns),
+        ))
+        placeholders = ", ".join("?" for _ in columns)
+        sql = f"INSERT OR IGNORE INTO offers ({', '.join(columns)}) VALUES ({placeholders})"
         with path.open(encoding="utf-8-sig", newline="") as handle:
             for row in csv.DictReader(handle):
                 cursor = connection.execute(
-                    sql, [value(column, row.get(field)) for column, field in COLUMNS.items()])
+                    sql, [value(column, row.get(field)) for column, field in columns.items()])
                 if cursor.rowcount:
                     inserted += 1
                 else:
@@ -135,7 +147,7 @@ def main(argv=None):
         if not path.exists():
             print(f"找不到 {path}，略過。")
             continue
-        status = build(path, target) or status
+        status = build(path, target, path.stem) or status
     return status
 
 
