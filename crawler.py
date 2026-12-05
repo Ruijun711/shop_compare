@@ -87,10 +87,6 @@ def product_ref(site, url, title="", image=""):
     match = re.match(pattern, path, re.I)
     if parsed.scheme != "https" or parsed.hostname != host or not match:
         return None
-    if site == "家樂福" and not (
-        image and re.search(r"\d{5,}(?:\s|$)|\$\s*\d|NT\$|加入購物車", path + " " + title)
-    ):
-        return None
     if query_key:
         item_id = parse_qs(parsed.query).get(query_key, [""])[0]
         if item_id and not re.fullmatch(r"\d+", item_id):
@@ -101,9 +97,6 @@ def product_ref(site, url, title="", image=""):
             return (path.rsplit("/", 1)[-1], parsed._replace(query="", fragment="").geturl())
         return None
     item_id = match[1]
-    if site == "家樂福":
-        suffix = re.search(r"(?:^|[-_])(\d{5,})$", item_id)
-        item_id = suffix[1] if suffix else ""
     canonical = parsed._replace(query="", fragment="").geturl()
     return item_id, canonical
 
@@ -457,6 +450,16 @@ class HttpTransport:
                 if len(found) >= limit:
                     return list(found.values())
             next_page = soup.select_one("link[rel=next][href], a[rel=next][href], a[aria-label='下一頁'][href]")
+            if not next_page and site == carrefour.NAME:
+                next_page = soup.select_one('#pagination li:not(.disabled) > a[onclick]:has(img[alt="next"])')
+                if next_page:
+                    target = re.fullmatch(r"p_page\('([^']+)'\);?", next_page["onclick"].strip())
+                    if not target:
+                        break
+                    url = urljoin(base, target[1])
+                    if urlsplit(url).scheme != "https" or urlsplit(url).netloc != urlsplit(base).netloc:
+                        break
+                    continue
             if not next_page:
                 next_page = next((link for link in soup.select("a[href]")
                                   if link.get_text(strip=True) in ("下一頁", "Next", "›", "❯")), None)

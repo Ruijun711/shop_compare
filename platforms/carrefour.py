@@ -1,6 +1,6 @@
 NAME = '家樂福'
 HOST = 'online.uni-prosperity.com.tw'
-PRODUCT_PATH = '^/zh/([^/]+)'
+PRODUCT_PATH = r'^/zh/[^/]+/([0-9]+)\.html$'
 PRODUCT_QUERY = None
 SEARCH_URL = 'https://online.uni-prosperity.com.tw/zh/search?q={q}'
 CATEGORY_URLS = {
